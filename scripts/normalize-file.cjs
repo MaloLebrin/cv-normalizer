@@ -26,8 +26,7 @@ async function main() {
   console.log(`Mime: ${mime}`)
   console.log(`Original size: ${input.length} bytes`)
 
-  const outArray = normalizeCvToPdf(input, mime)
-  const outBuffer = Buffer.from(outArray)
+  const outBuffer = normalizeCvToPdf(input, mime)
 
   const outputPath =
     outputPathArg ||
