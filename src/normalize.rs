@@ -3,7 +3,7 @@ use std::io::Write as IoWrite;
 
 use image::imageops::FilterType;
 use image::GenericImageView;
-use napi::bindgen_prelude::Uint8Array;
+use napi::bindgen_prelude::{Buffer, Uint8Array};
 use napi::{Error, Status};
 use napi_derive::napi;
 
@@ -22,7 +22,7 @@ use crate::utils::{calculate_target_size, is_pdf_mime, is_supported_image_mime, 
 ///   a real PDF optimization pipeline can be implemented later.
 /// - For any other mime type, the input bytes are returned unchanged.
 #[napi]
-pub fn normalize_cv_to_pdf(bytes: Uint8Array, mime: String) -> napi::Result<Vec<u8>> {
+pub fn normalize_cv_to_pdf(bytes: Uint8Array, mime: String) -> napi::Result<Buffer> {
   let mime_lc = mime.to_ascii_lowercase();
   let input = bytes.to_vec();
 
@@ -35,14 +35,14 @@ pub fn normalize_cv_to_pdf(bytes: Uint8Array, mime: String) -> napi::Result<Vec<
       ));
     }
     if let Some(optimized) = try_optimize_pdf_with_ghostscript(&input) {
-      return Ok(optimized);
+      return Ok(optimized.into());
     }
-    return Ok(input);
+    return Ok(input.into());
   }
 
   // Images: normalize to single-page PDF.
   if !is_supported_image_mime(&mime_lc) {
-    return Ok(input);
+    return Ok(input.into());
   }
 
   let img = load_image_with_orientation(&input).map_err(map_image_error)?;
@@ -61,7 +61,7 @@ pub fn normalize_cv_to_pdf(bytes: Uint8Array, mime: String) -> napi::Result<Vec<
   let jpeg_bytes = encode_to_jpeg(resized, 80).map_err(map_image_error)?;
   let pdf_bytes = jpeg_to_single_page_pdf(&jpeg_bytes, target_w, target_h);
 
-  Ok(pdf_bytes)
+  Ok(pdf_bytes.into())
 }
 
 /// Build a minimal single-page PDF embedding the given JPEG bytes.

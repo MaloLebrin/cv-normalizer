@@ -201,14 +201,12 @@ async function processImage(filePath, options, stats) {
       // Generate multiple sizes for responsive images
       for (const width of options.breakpoints) {
         try {
-          const optimizedBuffer = Buffer.from(
-            optimizeImageFromFile(filePath, {
-              maxWidth: width,
-              maxHeight: 0, // No height limit for responsive
-              quality: options.quality,
-              format: 'webp',
-            }),
-          )
+          const optimizedBuffer = optimizeImageFromFile(filePath, {
+            maxWidth: width,
+            maxHeight: 0, // No height limit for responsive
+            quality: options.quality,
+            format: 'webp',
+          })
 
           const outputPath = generateOutputPath(filePath, options, width)
           fs.writeFileSync(outputPath, optimizedBuffer)
@@ -243,14 +241,12 @@ async function processImage(filePath, options, stats) {
       }
     } else {
       // Single resize
-      const optimizedBuffer = Buffer.from(
-        optimizeImageFromFile(filePath, {
-          maxWidth: options.maxWidth || undefined,
-          maxHeight: options.maxHeight || undefined,
-          quality: options.quality,
-          format: 'webp',
-        }),
-      )
+      const optimizedBuffer = optimizeImageFromFile(filePath, {
+        maxWidth: options.maxWidth || undefined,
+        maxHeight: options.maxHeight || undefined,
+        quality: options.quality,
+        format: 'webp',
+      })
 
       const optimizedSize = optimizedBuffer.length
       const outputPath = generateOutputPath(filePath, options)

@@ -55,7 +55,7 @@ A high-performance native Node.js module built with Rust and NAPI-RS, providing 
 3. **Image Optimization** (`optimizeImage`, `optimizeImageFromFile`, `optimizeImageFromBase64`)
    - Resize images with aspect ratio preservation
    - Format conversion (JPEG, PNG, WebP)
-   - Quality control for JPEG compression
+   - Quality control for JPEG and WebP compression
    - Multiple input formats: Buffer, file path, or Base64 string
 
 4. **Image Format Conversion** (`imageToWebp`, `imageToWebpFromFile`, `imageToWebpFromBase64`)
@@ -126,58 +126,34 @@ All functions are fully typed. TypeScript definitions are automatically generate
 
 ```typescript
 // Main types
-export declare function normalizeCvToPdf(
-  bytes: Uint8Array,
-  mime: string,
-): Array<number>
+export declare function normalizeCvToPdf(bytes: Uint8Array, mime: string): Buffer
 
-export declare function extractTextFromPdf(
-  bytes: Uint8Array,
-): string
+export declare function extractTextFromPdf(bytes: Uint8Array): string
 
 // Image conversion - multiple input formats
-export declare function imageToWebp(
-  bytes: Uint8Array,
-): Array<number>
+export declare function imageToWebp(bytes: Uint8Array, quality?: number): Buffer
 
-export declare function imageToWebpFromFile(
-  path: string,
-): Array<number>
+export declare function imageToWebpFromFile(path: string, quality?: number): Buffer
 
-export declare function imageToWebpFromBase64(
-  base64: string,
-): Array<number>
+export declare function imageToWebpFromBase64(base64: string, quality?: number): Buffer
 
 // Image optimization - multiple input formats
-export declare function optimizeImage(
-  bytes: Uint8Array,
-  options?: ImageOptimizeOptions,
-): Array<number>
+export declare function optimizeImage(bytes: Uint8Array, options?: ImageOptimizeOptions): Buffer
 
-export declare function optimizeImageFromFile(
-  path: string,
-  options?: ImageOptimizeOptions,
-): Array<number>
+export declare function optimizeImageFromFile(path: string, options?: ImageOptimizeOptions): Buffer
 
-export declare function optimizeImageFromBase64(
-  base64: string,
-  options?: ImageOptimizeOptions,
-): Array<number>
+export declare function optimizeImageFromBase64(base64: string, options?: ImageOptimizeOptions): Buffer
 
-export declare function bufferToBase64(
-  buffer: Uint8Array,
-): string
+export declare function bufferToBase64(buffer: Uint8Array): string
 
-export declare function base64ToBuffer(
-  base64: string,
-): Array<number>
+export declare function base64ToBuffer(base64: string): Buffer
 
 // Configuration types
 export interface ImageOptimizeOptions {
-  maxWidth?: number      // Maximum width in pixels (0 = no limit)
-  maxHeight?: number     // Maximum height in pixels (0 = no limit)
-  quality?: number        // JPEG quality 1-100 (default: 80)
-  format?: string         // 'jpeg' | 'png' | 'webp' | 'auto' (default: 'auto')
+  maxWidth?: number // Maximum width in pixels (0 = no limit)
+  maxHeight?: number // Maximum height in pixels (0 = no limit)
+  quality?: number // JPEG/WebP quality 1-100 (default: 80)
+  format?: string // 'jpeg' | 'png' | 'webp' | 'auto' (default: 'auto')
 }
 ```
 
@@ -187,13 +163,14 @@ export interface ImageOptimizeOptions {
 
 Many image processing functions support multiple input formats for flexibility:
 
-| Format | Type | Use Case | Performance |
-|--------|------|----------|-------------|
-| **Buffer** (`Uint8Array`) | Binary data in memory | When you already have the file in memory (e.g., from `fs.readFileSync`, HTTP response) | ⚡ Fastest - no I/O or conversion overhead |
-| **File Path** (`string`) | Path to file on disk | When working with local files | 🚀 Fast - direct file access, no memory copy |
-| **Base64** (`string`) | Base64-encoded string | When receiving data from APIs, JSON, or databases | ⚠️ Slower - requires decoding step |
+| Format                    | Type                  | Use Case                                                                               | Performance                                  |
+| ------------------------- | --------------------- | -------------------------------------------------------------------------------------- | -------------------------------------------- |
+| **Buffer** (`Uint8Array`) | Binary data in memory | When you already have the file in memory (e.g., from `fs.readFileSync`, HTTP response) | ⚡ Fastest - no I/O or conversion overhead   |
+| **File Path** (`string`)  | Path to file on disk  | When working with local files                                                          | 🚀 Fast - direct file access, no memory copy |
+| **Base64** (`string`)     | Base64-encoded string | When receiving data from APIs, JSON, or databases                                      | ⚠️ Slower - requires decoding step           |
 
 **Recommendations:**
+
 - Use **Buffer** for in-memory operations (most common)
 - Use **File Path** when processing local files (avoids loading entire file into memory)
 - Use **Base64** only when necessary (APIs, JSON payloads, database storage)
@@ -204,15 +181,16 @@ Many image processing functions support multiple input formats for flexibility:
 
 ### Function Details
 
-#### `normalizeCvToPdf(bytes: Uint8Array, mime: string): Array<number>`
+#### `normalizeCvToPdf(bytes: Uint8Array, mime: string): Buffer`
 
 Normalizes a CV file (image or PDF) to a standardized PDF format.
 
 **Parameters:**
+
 - `bytes`: Input file as `Uint8Array` or `Buffer`
 - `mime`: MIME type string (e.g., `'image/png'`, `'application/pdf'`)
 
-**Returns:** `Array<number>` - PDF bytes (convert to `Buffer` with `Buffer.from(array)`)
+**Returns:** `Buffer` - PDF bytes
 
 **Behavior by MIME Type:**
 
@@ -224,13 +202,13 @@ Normalizes a CV file (image or PDF) to a standardized PDF format.
 4. **PDF Generation**: A minimal single-page PDF is generated embedding the JPEG
 
 **Example:**
+
 ```typescript
 import { normalizeCvToPdf } from '@malolebrin/cv-normalizer'
 import { readFileSync, writeFileSync } from 'fs'
 
 const imageBuffer = readFileSync('cv.png')
-const pdfArray = normalizeCvToPdf(imageBuffer, 'image/png')
-const pdfBuffer = Buffer.from(pdfArray)
+const pdfBuffer = normalizeCvToPdf(imageBuffer, 'image/png')
 
 writeFileSync('cv.pdf', pdfBuffer)
 ```
@@ -242,10 +220,12 @@ writeFileSync('cv.pdf', pdfBuffer)
 3. **Fallback**: If Ghostscript fails or doesn't reduce size, returns original bytes
 
 **Error Handling:**
+
 - Throws `Error` with `code: 'InvalidArg'` if PDF header is missing
 - Returns original bytes if Ghostscript is unavailable (no error thrown)
 
 **Example:**
+
 ```typescript
 const pdfBuffer = readFileSync('cv.pdf')
 const normalized = normalizeCvToPdf(pdfBuffer, 'application/pdf')
@@ -258,6 +238,7 @@ const normalized = normalizeCvToPdf(pdfBuffer, 'application/pdf')
 - No transformation is applied
 
 **Supported Formats:**
+
 - ✅ `image/png`, `image/jpeg`, `image/jpg`, `image/pjpeg` → Converted to PDF
 - ✅ `application/pdf`, `application/x-pdf` → Validated and optionally compressed
 - ⚠️ All other formats → Pass-through (unchanged)
@@ -269,16 +250,19 @@ const normalized = normalizeCvToPdf(pdfBuffer, 'application/pdf')
 Extracts text content from a PDF document. This is a native Rust implementation using the `pdf-extract` crate, providing significant performance improvements over JavaScript alternatives.
 
 **Parameters:**
+
 - `bytes`: PDF file as `Uint8Array` or `Buffer`
 
 **Returns:** `string` - Extracted text from all pages, with pages separated by double newlines
 
 **Performance:**
+
 - **2-5x faster** than `pdf-parse` (JavaScript)
 - Better memory management for large PDFs
 - Handles multi-page documents efficiently
 
 **Example:**
+
 ```typescript
 import { extractTextFromPdf } from '@malolebrin/cv-normalizer'
 import { readFileSync } from 'fs'
@@ -291,48 +275,54 @@ console.log(text)
 ```
 
 **Error Handling:**
+
 - Throws `Error` with `code: 'InvalidArg'` if PDF is malformed or cannot be parsed
 - Error message includes details about the parsing failure
 
 **Limitations:**
+
 - Extracts text only (no images, tables, or complex layouts)
 - May not preserve exact formatting
 - Some PDFs with embedded fonts or special encodings may have limited text extraction
 
 ---
 
-#### `optimizeImage(bytes: Uint8Array, options?: ImageOptimizeOptions): Array<number>`
+#### `optimizeImage(bytes: Uint8Array, options?: ImageOptimizeOptions): Buffer`
 
 Optimizes images by resizing and/or compressing them with configurable options. Accepts image data from a buffer.
 
 **Parameters:**
+
 - `bytes`: Image file as `Uint8Array` or `Buffer`
 - `options`: Optional configuration object
 
-**Returns:** `Array<number>` - Optimized image bytes
+**Returns:** `Buffer` - Optimized image bytes
 
 **Options:**
 
-| Option | Type | Default | Description |
-|--------|------|---------|-------------|
-| `maxWidth` | `number` | `undefined` (no limit) | Maximum width in pixels. Image is resized if larger. |
-| `maxHeight` | `number` | `undefined` (no limit) | Maximum height in pixels. Image is resized if larger. |
-| `quality` | `number` | `80` | JPEG quality (1-100). Only used when `format` is `'jpeg'`. |
-| `format` | `'jpeg' \| 'png' \| 'webp' \| 'auto'` | `'auto'` | Output format. `'auto'` keeps original format. |
+| Option      | Type                                  | Default                | Description                                                        |
+| ----------- | ------------------------------------- | ---------------------- | ------------------------------------------------------------------ |
+| `maxWidth`  | `number`                              | `undefined` (no limit) | Maximum width in pixels. Image is resized if larger.               |
+| `maxHeight` | `number`                              | `undefined` (no limit) | Maximum height in pixels. Image is resized if larger.              |
+| `quality`   | `number`                              | `80`                   | Lossy quality (1-100). Used when `format` is `'jpeg'` or `'webp'`. |
+| `format`    | `'jpeg' \| 'png' \| 'webp' \| 'auto'` | `'auto'`               | Output format. `'auto'` keeps original format.                     |
 
 **Resizing Behavior:**
+
 - Aspect ratio is always preserved
 - Resizing uses Lanczos3 filter for high quality
 - If both `maxWidth` and `maxHeight` are set, the image is resized to fit within both constraints
 - If neither is set, no resizing occurs
 
 **Format Conversion:**
+
 - `'jpeg'`: Converts to JPEG with specified quality
 - `'png'`: Converts to PNG (lossless)
-- `'webp'`: Converts to WebP (modern, efficient format)
+- `'webp'`: Converts to lossy WebP with specified quality
 - `'auto'`: Keeps original format (default)
 
 **Example:**
+
 ```typescript
 import { optimizeImage } from '@malolebrin/cv-normalizer'
 import { readFileSync, writeFileSync } from 'fs'
@@ -347,64 +337,74 @@ const optimized = optimizeImage(imageBuffer, {
   format: 'webp',
 })
 
-writeFileSync('photo-optimized.webp', Buffer.from(optimized))
+writeFileSync('photo-optimized.webp', optimized)
 ```
 
 **Performance:**
+
 - **30-70% size reduction** for typical images
 - Faster processing than JavaScript image libraries (Sharp, Jimp)
 - Efficient memory usage with streaming conversion
 
 **Error Handling:**
+
 - Throws `Error` with `code: 'InvalidArg'` if image cannot be decoded
 - Error message includes details about the decoding failure
 
 ---
 
-#### `imageToWebp(bytes: Uint8Array): Array<number>`
+#### `imageToWebp(bytes: Uint8Array, quality?: number): Buffer`
 
 Converts any supported image format to WebP from a buffer. This is a simple wrapper that decodes the image and re-encodes it as WebP.
 
 **Parameters:**
-- `bytes`: Image file as `Uint8Array` or `Buffer`
 
-**Returns:** `Array<number>` - WebP image bytes
+- `bytes`: Image file as `Uint8Array` or `Buffer`
+- `quality`: Optional WebP quality (1-100, default 80)
+
+**Returns:** `Buffer` - WebP image bytes
 
 **Supported Input Formats:**
+
 - PNG, JPEG, WebP (any format decodable by the Rust `image` crate)
 
 **Example:**
+
 ```typescript
 import { imageToWebp } from '@malolebrin/cv-normalizer'
 import { readFileSync, writeFileSync } from 'fs'
 
 const pngBuffer = readFileSync('image.png')
-const webpBuffer = Buffer.from(imageToWebp(pngBuffer))
+const webpBuffer = imageToWebp(pngBuffer)
 
 writeFileSync('image.webp', webpBuffer)
 ```
 
 **Error Handling:**
+
 - Throws `Error` with `code: 'InvalidArg'` if image cannot be decoded
 
 ---
 
-#### `optimizeImageFromFile(path: string, options?: ImageOptimizeOptions): Array<number>`
+#### `optimizeImageFromFile(path: string, options?: ImageOptimizeOptions): Buffer`
 
 Optimizes images by reading directly from a file path. More memory-efficient for large files.
 
 **Parameters:**
+
 - `path`: File path to the image file (e.g., `'./photo.jpg'`)
 - `options`: Optional configuration object (same as `optimizeImage`)
 
-**Returns:** `Array<number>` - Optimized image bytes
+**Returns:** `Buffer` - Optimized image bytes
 
 **Benefits:**
+
 - Avoids loading entire file into memory before processing
 - Better for batch processing large numbers of files
 - Direct file system access
 
 **Example:**
+
 ```typescript
 import { optimizeImageFromFile } from '@malolebrin/cv-normalizer'
 import { writeFileSync } from 'fs'
@@ -416,31 +416,35 @@ const optimized = optimizeImageFromFile('./large-photo.jpg', {
   format: 'webp',
 })
 
-writeFileSync('photo-optimized.webp', Buffer.from(optimized))
+writeFileSync('photo-optimized.webp', optimized)
 ```
 
 **Error Handling:**
+
 - Throws `Error` with `code: 'InvalidArg'` if file cannot be opened or image cannot be decoded
 - Error message includes the file path for debugging
 
 ---
 
-#### `optimizeImageFromBase64(base64: string, options?: ImageOptimizeOptions): Array<number>`
+#### `optimizeImageFromBase64(base64: string, options?: ImageOptimizeOptions): Buffer`
 
 Optimizes images from a Base64-encoded string. Useful for processing images received from APIs or stored in databases.
 
 **Parameters:**
+
 - `base64`: Base64-encoded image string
 - `options`: Optional configuration object (same as `optimizeImage`)
 
-**Returns:** `Array<number>` - Optimized image bytes
+**Returns:** `Buffer` - Optimized image bytes
 
 **Use Cases:**
+
 - Processing images from REST API responses
 - Optimizing images stored as Base64 in JSON/databases
 - Working with data URLs
 
 **Example:**
+
 ```typescript
 import { optimizeImageFromBase64, bufferToBase64 } from '@malolebrin/cv-normalizer'
 import { readFileSync, writeFileSync } from 'fs'
@@ -454,7 +458,7 @@ const optimized = optimizeImageFromBase64(base64Image, {
   format: 'webp',
 })
 
-writeFileSync('optimized.webp', Buffer.from(optimized))
+writeFileSync('optimized.webp', optimized)
 
 // Or convert existing buffer to Base64 first
 const imageBuffer = readFileSync('photo.jpg')
@@ -466,54 +470,64 @@ const optimizedFromBase64 = optimizeImageFromBase64(base64, {
 ```
 
 **Error Handling:**
+
 - Throws `Error` with `code: 'InvalidArg'` if Base64 string is invalid or image cannot be decoded
 
 ---
 
-#### `imageToWebpFromFile(path: string): Array<number>`
+#### `imageToWebpFromFile(path: string, quality?: number): Buffer`
 
 Converts an image file to WebP format by reading directly from disk.
 
 **Parameters:**
-- `path`: File path to the image file (e.g., `'./image.png'`)
 
-**Returns:** `Array<number>` - WebP image bytes
+- `path`: File path to the image file (e.g., `'./image.png'`)
+- `quality`: Optional WebP quality (1-100, default 80)
+
+**Returns:** `Buffer` - WebP image bytes
 
 **Benefits:**
+
 - Avoids loading entire file into memory
 - More efficient for large files
 - Direct file system access
 
 **Example:**
+
 ```typescript
 import { imageToWebpFromFile } from '@malolebrin/cv-normalizer'
 import { writeFileSync } from 'fs'
 
-const webpBuffer = Buffer.from(imageToWebpFromFile('./image.png'))
+const webpBuffer = imageToWebpFromFile('./image.png')
 writeFileSync('image.webp', webpBuffer)
 ```
 
 **Error Handling:**
+
 - Throws `Error` with `code: 'InvalidArg'` if file cannot be opened or image cannot be decoded
 - Error message includes the file path for debugging
 
 ---
 
-#### `imageToWebpFromBase64(base64: string): Array<number>`
+#### `imageToWebpFromBase64(base64: string, quality?: number): Buffer`
 
 Converts a Base64-encoded image string to WebP format.
 
 **Parameters:**
-- `base64`: Base64-encoded image string (e.g., from API responses, JSON, or database)
 
-**Returns:** `Array<number>` - WebP image bytes
+- `base64`: Base64-encoded image string (e.g., from API responses, JSON, or database)
+- `quality`: Optional WebP quality (1-100, default 80)
+
+**Returns:** `Buffer` - WebP image bytes
 
 **Use Cases:**
+
 - Processing images received from REST APIs
 - Converting images stored in JSON/database as Base64
 - Working with data URLs (`data:image/png;base64,...`)
 
 **Example:**
+
 ```typescript
 import { imageToWebpFromBase64, bufferToBase64 } from '@malolebrin/cv-normalizer'
 import { readFileSync, writeFileSync } from 'fs'
@@ -521,16 +535,17 @@ import { readFileSync, writeFileSync } from 'fs'
 // From API response or database
 const base64Image = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2O0AAAAASUVORK5CYII='
 
-const webpBuffer = Buffer.from(imageToWebpFromBase64(base64Image))
+const webpBuffer = imageToWebpFromBase64(base64Image)
 writeFileSync('image.webp', webpBuffer)
 
 // Or convert existing buffer to Base64 first
 const pngBuffer = readFileSync('image.png')
 const base64 = bufferToBase64(pngBuffer)
-const webpFromBase64 = Buffer.from(imageToWebpFromBase64(base64))
+const webpFromBase64 = imageToWebpFromBase64(base64)
 ```
 
 **Error Handling:**
+
 - Throws `Error` with `code: 'InvalidArg'` if Base64 string is invalid or image cannot be decoded
 
 ---
@@ -540,16 +555,19 @@ const webpFromBase64 = Buffer.from(imageToWebpFromBase64(base64))
 Encodes a buffer to Base64 string. This is a high-performance implementation using the Rust `base64` crate.
 
 **Parameters:**
+
 - `buffer`: Data as `Uint8Array` or `Buffer`
 
 **Returns:** `string` - Base64-encoded string
 
 **Performance:**
+
 - **2-3x faster** than `Buffer.toString('base64')`
 - Fewer memory allocations
 - Optimized for large buffers
 
 **Example:**
+
 ```typescript
 import { bufferToBase64 } from '@malolebrin/cv-normalizer'
 
@@ -560,24 +578,27 @@ console.log(base64) // "SGVsbG8gV29ybGQ="
 
 ---
 
-#### `base64ToBuffer(base64: string): Array<number>`
+#### `base64ToBuffer(base64: string): Buffer`
 
 Decodes a Base64 string to a buffer.
 
 **Parameters:**
+
 - `base64`: Base64-encoded string
 
-**Returns:** `Array<number>` - Decoded bytes (convert to `Buffer` with `Buffer.from(array)`)
+**Returns:** `Buffer` - Decoded bytes
 
 **Error Handling:**
+
 - Throws `Error` with `code: 'InvalidArg'` if Base64 string is invalid
 
 **Example:**
+
 ```typescript
 import { base64ToBuffer } from '@malolebrin/cv-normalizer'
 
 const base64 = 'SGVsbG8gV29ybGQ='
-const buffer = Buffer.from(base64ToBuffer(base64))
+const buffer = base64ToBuffer(base64)
 console.log(buffer.toString('utf-8')) // "Hello World"
 ```
 
@@ -588,11 +609,7 @@ console.log(buffer.toString('utf-8')) // "Hello World"
 ### Complete CV Processing Workflow
 
 ```typescript
-import {
-  normalizeCvToPdf,
-  extractTextFromPdf,
-  bufferToBase64,
-} from '@malolebrin/cv-normalizer'
+import { normalizeCvToPdf, extractTextFromPdf, bufferToBase64 } from '@malolebrin/cv-normalizer'
 import { readFileSync } from 'fs'
 
 async function processCv(filePath: string, mimeType: string) {
@@ -600,8 +617,7 @@ async function processCv(filePath: string, mimeType: string) {
   const fileBuffer = readFileSync(filePath)
 
   // 2. Normalize to PDF
-  const pdfArray = normalizeCvToPdf(fileBuffer, mimeType)
-  const pdfBuffer = Buffer.from(pdfArray)
+  const pdfBuffer = normalizeCvToPdf(fileBuffer, mimeType)
 
   // 3. Extract text for search/indexing
   const text = extractTextFromPdf(pdfBuffer)
@@ -644,7 +660,7 @@ function optimizeForWebFromFile(inputPath: string, outputPath: string) {
     })
 
     const baseName = outputPath.replace(/\.[^.]+$/, '')
-    writeFileSync(`${baseName}${suffix}.webp`, Buffer.from(optimized))
+    writeFileSync(`${baseName}${suffix}.webp`, optimized)
   }
 }
 
@@ -668,7 +684,7 @@ function optimizeForWebFromBuffer(inputPath: string, outputPath: string) {
     })
 
     const baseName = outputPath.replace(/\.[^.]+$/, '')
-    writeFileSync(`${baseName}${suffix}.webp`, Buffer.from(optimized))
+    writeFileSync(`${baseName}${suffix}.webp`, optimized)
   }
 }
 
@@ -687,7 +703,7 @@ async function processImageFromAPI(apiResponse: { image: string }) {
   const base64Image = apiResponse.image
 
   // Convert to WebP
-  const webpBuffer = Buffer.from(imageToWebpFromBase64(base64Image))
+  const webpBuffer = imageToWebpFromBase64(base64Image)
   writeFileSync('api-image.webp', webpBuffer)
 
   // Or optimize it
@@ -696,7 +712,7 @@ async function processImageFromAPI(apiResponse: { image: string }) {
     quality: 85,
     format: 'webp',
   })
-  writeFileSync('api-image-optimized.webp', Buffer.from(optimized))
+  writeFileSync('api-image-optimized.webp', optimized)
 }
 ```
 
@@ -715,11 +731,11 @@ import { Readable } from 'stream'
 // Helper function pour convertir un stream en buffer
 async function streamToBuffer(stream: NodeJS.ReadableStream): Promise<Buffer> {
   const chunks: Buffer[] = []
-  
+
   for await (const chunk of stream) {
     chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk))
   }
-  
+
   return Buffer.concat(chunks)
 }
 
@@ -727,11 +743,10 @@ async function streamToBuffer(stream: NodeJS.ReadableStream): Promise<Buffer> {
 async function convertStreamToWebp(inputStream: NodeJS.ReadableStream) {
   // 1. Convertir le stream en buffer
   const imageBuffer = await streamToBuffer(inputStream)
-  
+
   // 2. Convertir en WebP
-  const webpArray = imageToWebp(imageBuffer)
-  const webpBuffer = Buffer.from(webpArray)
-  
+  const webpBuffer = imageToWebp(imageBuffer)
+
   // 3. Écrire le résultat (optionnel : créer un stream de sortie)
   return webpBuffer
 }
@@ -747,9 +762,8 @@ import { Request, Response } from 'express'
 app.post('/convert-to-webp', async (req: Request, res: Response) => {
   try {
     const imageBuffer = await streamToBuffer(req)
-    const webpArray = imageToWebp(imageBuffer)
-    const webpBuffer = Buffer.from(webpArray)
-    
+    const webpBuffer = imageToWebp(imageBuffer)
+
     res.setHeader('Content-Type', 'image/webp')
     res.send(webpBuffer)
   } catch (error) {
@@ -788,20 +802,13 @@ class BufferAccumulator extends Transform {
 // Convertir un fichier via stream
 async function convertFileStreamToWebp(inputPath: string, outputPath: string) {
   const accumulator = new BufferAccumulator()
-  
-  await pipeline(
-    createReadStream(inputPath),
-    accumulator
-  )
-  
+
+  await pipeline(createReadStream(inputPath), accumulator)
+
   const imageBuffer = accumulator.getBuffer()
-  const webpArray = imageToWebp(imageBuffer)
-  const webpBuffer = Buffer.from(webpArray)
-  
-  await pipeline(
-    Readable.from(webpBuffer),
-    createWriteStream(outputPath)
-  )
+  const webpBuffer = imageToWebp(imageBuffer)
+
+  await pipeline(Readable.from(webpBuffer), createWriteStream(outputPath))
 }
 
 convertFileStreamToWebp('input.png', 'output.webp')
@@ -817,17 +824,16 @@ import { Readable } from 'stream'
 async function convertWebStreamToWebp(webStream: ReadableStream) {
   // Convertir Web Stream en Node.js Stream
   const nodeStream = Readable.fromWebStream(webStream)
-  
+
   // Accumuler en buffer
   const chunks: Buffer[] = []
   for await (const chunk of nodeStream) {
     chunks.push(Buffer.from(chunk))
   }
   const imageBuffer = Buffer.concat(chunks)
-  
+
   // Convertir en WebP
-  const webpArray = imageToWebp(imageBuffer)
-  return Buffer.from(webpArray)
+  return imageToWebp(imageBuffer)
 }
 
 // Exemple avec fetch
@@ -847,14 +853,10 @@ import { Readable } from 'stream'
 
 // Pour un fichier local, utilise directement le chemin
 function convertFileToWebp(inputPath: string, outputPath: string) {
-  const webpArray = imageToWebpFromFile(inputPath)
-  const webpBuffer = Buffer.from(webpArray)
-  
+  const webpBuffer = imageToWebpFromFile(inputPath)
+
   // Écrire via stream
-  return pipeline(
-    Readable.from(webpBuffer),
-    createWriteStream(outputPath)
-  )
+  return pipeline(Readable.from(webpBuffer), createWriteStream(outputPath))
 }
 
 convertFileToWebp('input.png', 'output.webp')
@@ -880,18 +882,17 @@ class ImageToWebpTransform extends Transform {
   async _flush(callback: (error?: Error) => void) {
     try {
       const imageBuffer = Buffer.concat(this.chunks)
-      
+
       // Option 1: Conversion simple
-      // const webpArray = imageToWebp(imageBuffer)
-      
+      // const webpBuffer = imageToWebp(imageBuffer)
+
       // Option 2: Avec optimisation
-      const webpArray = optimizeImage(imageBuffer, {
+      const webpBuffer = optimizeImage(imageBuffer, {
         maxWidth: 1920,
         quality: 85,
         format: 'webp',
       })
-      
-      const webpBuffer = Buffer.from(webpArray)
+
       this.push(webpBuffer)
       callback()
     } catch (error) {
@@ -902,17 +903,14 @@ class ImageToWebpTransform extends Transform {
 
 // Pipeline complet
 async function processImageStream(inputPath: string, outputPath: string) {
-  await pipeline(
-    createReadStream(inputPath),
-    new ImageToWebpTransform(),
-    createWriteStream(outputPath)
-  )
+  await pipeline(createReadStream(inputPath), new ImageToWebpTransform(), createWriteStream(outputPath))
 }
 
 processImageStream('input.jpg', 'output.webp')
 ```
 
 **Recommandations :**
+
 - Pour les **fichiers locaux** : utilise `imageToWebpFromFile` (plus efficace)
 - Pour les **streams HTTP/network** : convertis en buffer avec `streamToBuffer` puis utilise `imageToWebp`
 - Pour les **grands fichiers** : évite de charger tout en mémoire, utilise `imageToWebpFromFile` si possible
@@ -963,28 +961,29 @@ All benchmarks were performed on a MacBook Pro M1 (2021) with Node.js 20.
 
 #### PDF Text Extraction
 
-| Library | Time (ms) | Memory (MB) | Speedup |
-|---------|----------|-------------|---------|
-| `pdf-parse` (JS) | 450 | 120 | 1x |
-| `@malolebrin/cv-normalizer` | 90 | 45 | **5x** |
+| Library                     | Time (ms) | Memory (MB) | Speedup |
+| --------------------------- | --------- | ----------- | ------- |
+| `pdf-parse` (JS)            | 450       | 120         | 1x      |
+| `@malolebrin/cv-normalizer` | 90        | 45          | **5x**  |
 
 #### Base64 Encoding
 
-| Method | Time (ms) | Speedup |
-|--------|----------|---------|
-| `Buffer.toString('base64')` | 150 | 1x |
-| `bufferToBase64` | 50 | **3x** |
+| Method                      | Time (ms) | Speedup |
+| --------------------------- | --------- | ------- |
+| `Buffer.toString('base64')` | 150       | 1x      |
+| `bufferToBase64`            | 50        | **3x**  |
 
 #### Image Optimization
 
-| Library | Time (ms) | Size Reduction |
-|---------|----------|---------------|
-| Sharp (JS) | 200 | 40% |
-| `optimizeImage` | 80 | 45% |
+| Library         | Time (ms) | Size Reduction |
+| --------------- | --------- | -------------- |
+| Sharp (JS)      | 200       | 40%            |
+| `optimizeImage` | 80        | 45%            |
 
 ### Memory Usage
 
 Native Rust implementations typically use **30-50% less memory** than equivalent JavaScript libraries due to:
+
 - More efficient data structures
 - Better garbage collection characteristics
 - Reduced intermediate allocations
@@ -1082,6 +1081,7 @@ Tests are written with AVA and cover:
 - ✅ Format validation
 
 Run tests:
+
 ```bash
 pnpm test
 ```
@@ -1096,6 +1096,7 @@ pnpm test
 6. Update documentation
 
 Example:
+
 ```rust
 // src/xml.rs
 use napi_derive::napi;
@@ -1121,6 +1122,7 @@ pub use xml::parse_xml;
 #### "Module not found" or "Binary not found"
 
 **Solution**: Rebuild the module:
+
 ```bash
 pnpm rebuild
 # or
@@ -1134,6 +1136,7 @@ npm rebuild @malolebrin/cv-normalizer
 **Solution**: Install Ghostscript (see [Installation](#installation)).
 
 **Verify**:
+
 ```bash
 gs --version
 ```
@@ -1142,7 +1145,8 @@ gs --version
 
 **Cause**: Input data is malformed or unsupported.
 
-**Solution**: 
+**Solution**:
+
 - Verify the MIME type matches the actual file content
 - Check that the file is not corrupted
 - Ensure the format is supported (see [Supported Formats](#supported-and-unsupported-formats))
@@ -1152,6 +1156,7 @@ gs --version
 **Cause**: Large files or inefficient usage patterns.
 
 **Solution**:
+
 - For very large images (>10MB), consider preprocessing
 - Use streaming for batch operations
 - Cache results when possible
@@ -1159,6 +1164,7 @@ gs --version
 ### Debug Mode
 
 Build in debug mode for better error messages:
+
 ```bash
 pnpm build:debug
 ```

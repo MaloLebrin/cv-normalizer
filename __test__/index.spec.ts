@@ -20,15 +20,19 @@ import {
 const __filename = fileURLToPath(import.meta.url)
 const __dirname = path.dirname(__filename)
 
+// 16384x1 grayscale PNG, one pixel wider than WebP allows
+const TOO_WIDE_PNG_BASE64 =
+  'iVBORw0KGgoAAAANSUhEUgAAQAAAAAABCAAAAAAD9OmEAAAAJ0lEQVR42u3BMQEAAADCoPVPbQwfoAAAAAAAAAAAAAAAAAAAAIC7AUABAAHAen3nAAAAAElFTkSuQmCC'
+
 test('normalizeCvToPdf returns a valid PDF for PDF input (may be optimized)', (t) => {
   const input = new Uint8Array(Buffer.from('%PDF-1.4\nHello\n', 'ascii'))
 
-  const output = normalizeCvToPdf(input, 'application/pdf') as Array<number>
+  const output = normalizeCvToPdf(input, 'application/pdf')
 
-  t.true(Array.isArray(output))
+  t.true(Buffer.isBuffer(output))
   t.true(output.length > 0)
 
-  const outBuf = Buffer.from(output)
+  const outBuf = output
   const header = outBuf.subarray(0, 4).toString('ascii')
 
   t.is(header, '%PDF')
@@ -37,8 +41,7 @@ test('normalizeCvToPdf returns a valid PDF for PDF input (may be optimized)', (t
 
 test('normalizeCvToPdf converts PNG image buffer to a PDF', (t) => {
   // Intentionally invalid PNG bytes to ensure image decoding errors are surfaced
-  const pngBase64 =
-    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2O0AAAAASUVORK5CYII='
+  const pngBase64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2O0AAAAASUVORK5CYII='
 
   const pngBuffer = Buffer.from(pngBase64, 'base64')
 
@@ -57,10 +60,10 @@ test('imageToWebp converts a real PNG fixture to WebP', (t) => {
   const pngPath = path.join(__dirname, 'image.jpg')
   const pngBuffer = readFileSync(pngPath)
 
-  const out = imageToWebp(pngBuffer) as Array<number>
+  const out = imageToWebp(pngBuffer)
 
-  t.true(Array.isArray(out))
-  const webpBuffer = Buffer.from(out)
+  t.true(Buffer.isBuffer(out))
+  const webpBuffer = out
   t.true(webpBuffer.length > 0)
 
   const riff = webpBuffer.subarray(0, 4).toString('ascii')
@@ -80,10 +83,10 @@ test('bufferToBase64 encodes a buffer correctly', (t) => {
 
 test('base64ToBuffer decodes a base64 string correctly', (t) => {
   const base64 = 'SGVsbG8gV29ybGQ='
-  const output = base64ToBuffer(base64) as Array<number>
+  const output = base64ToBuffer(base64)
 
-  t.true(Array.isArray(output))
-  const buffer = Buffer.from(output)
+  t.true(Buffer.isBuffer(output))
+  const buffer = output
   t.is(buffer.toString('utf-8'), 'Hello World')
 })
 
@@ -134,12 +137,12 @@ test('optimizeImage resizes image when maxWidth is provided', (t) => {
     maxHeight: 0,
     quality: 80,
     format: 'jpeg',
-  }) as Array<number>
+  })
 
-  t.true(Array.isArray(optimized))
-  const optimizedBuffer = Buffer.from(optimized)
+  t.true(Buffer.isBuffer(optimized))
+  const optimizedBuffer = optimized
   t.true(optimizedBuffer.length > 0)
-  t.true(optimizedBuffer.length < imageBuffer.length || optimizedBuffer.length === imageBuffer.length)
+  t.true(optimizedBuffer.length <= imageBuffer.length)
 })
 
 test('optimizeImage resizes image when maxHeight is provided', (t) => {
@@ -151,10 +154,10 @@ test('optimizeImage resizes image when maxHeight is provided', (t) => {
     maxHeight: 100,
     quality: 80,
     format: 'jpeg',
-  }) as Array<number>
+  })
 
-  t.true(Array.isArray(optimized))
-  const optimizedBuffer = Buffer.from(optimized)
+  t.true(Buffer.isBuffer(optimized))
+  const optimizedBuffer = optimized
   t.true(optimizedBuffer.length > 0)
 })
 
@@ -165,10 +168,10 @@ test('optimizeImage converts to WebP format', (t) => {
   const optimized = optimizeImage(imageBuffer, {
     format: 'webp',
     quality: 80,
-  }) as Array<number>
+  })
 
-  t.true(Array.isArray(optimized))
-  const optimizedBuffer = Buffer.from(optimized)
+  t.true(Buffer.isBuffer(optimized))
+  const optimizedBuffer = optimized
   t.true(optimizedBuffer.length > 0)
 
   // Check WebP header
@@ -182,10 +185,10 @@ test('optimizeImage uses default options when none provided', (t) => {
   const imagePath = path.join(__dirname, 'image.jpg')
   const imageBuffer = readFileSync(imagePath)
 
-  const optimized = optimizeImage(imageBuffer) as Array<number>
+  const optimized = optimizeImage(imageBuffer)
 
-  t.true(Array.isArray(optimized))
-  const optimizedBuffer = Buffer.from(optimized)
+  t.true(Buffer.isBuffer(optimized))
+  const optimizedBuffer = optimized
   t.true(optimizedBuffer.length > 0)
 })
 
@@ -203,13 +206,62 @@ test('optimizeImage throws on invalid image', (t) => {
   t.regex(error?.message ?? '', /Failed to process image/)
 })
 
+// 'VP8 ' (or 'VP8X' for the extended container) is lossy, 'VP8L' is lossless
+const webpChunk = (webp: Buffer) => webp.subarray(12, 16).toString('ascii')
+
+test('WebP output is lossy and respects quality in every optimizeImage variant', (t) => {
+  const imagePath = path.join(__dirname, 'image.jpg')
+  const imageBuffer = readFileSync(imagePath)
+  const base64 = imageBuffer.toString('base64')
+
+  const variants = {
+    optimizeImage: (quality?: number) => optimizeImage(imageBuffer, { format: 'webp', quality }),
+    optimizeImageFromFile: (quality?: number) => optimizeImageFromFile(imagePath, { format: 'webp', quality }),
+    optimizeImageFromBase64: (quality?: number) => optimizeImageFromBase64(base64, { format: 'webp', quality }),
+    imageToWebp: (quality?: number) => imageToWebp(imageBuffer, quality),
+    imageToWebpFromFile: (quality?: number) => imageToWebpFromFile(imagePath, quality),
+    imageToWebpFromBase64: (quality?: number) => imageToWebpFromBase64(base64, quality),
+  }
+
+  for (const [name, encode] of Object.entries(variants)) {
+    const low = encode(30)
+    const high = encode(90)
+    t.is(webpChunk(low), 'VP8 ', name)
+    t.is(webpChunk(high), 'VP8 ', name)
+    t.true(low.length < high.length, `${name}: quality 30 should be smaller than quality 90`)
+    t.deepEqual(encode(), encode(80), `${name}: default quality should be 80`)
+  }
+})
+
+test('WebP output keeps the alpha channel', (t) => {
+  // 1x1 fully transparent RGBA PNG
+  const png = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==',
+    'base64',
+  )
+
+  const webp = optimizeImage(png, { format: 'webp', quality: 85 })
+
+  t.is(webpChunk(webp), 'VP8X')
+  t.true((webp[20] & 0x10) !== 0, 'alpha flag should be set')
+})
+
+test('WebP encoding fails cleanly above the 16383px format limit', (t) => {
+  const tooWide = Buffer.from(TOO_WIDE_PNG_BASE64, 'base64')
+
+  const error = t.throws(() => imageToWebp(tooWide), { instanceOf: Error })
+
+  t.is(error?.code, 'InvalidArg')
+  t.regex(error?.message ?? '', /WebP encoding of 16384x1 image failed/)
+})
+
 test('imageToWebpFromFile converts image from file path to WebP', (t) => {
   const imagePath = path.join(__dirname, 'image.jpg')
 
-  const out = imageToWebpFromFile(imagePath) as Array<number>
+  const out = imageToWebpFromFile(imagePath)
 
-  t.true(Array.isArray(out))
-  const webpBuffer = Buffer.from(out)
+  t.true(Buffer.isBuffer(out))
+  const webpBuffer = out
   t.true(webpBuffer.length > 0)
 
   const riff = webpBuffer.subarray(0, 4).toString('ascii')
@@ -236,10 +288,10 @@ test('imageToWebpFromBase64 converts Base64 image to WebP', (t) => {
   const imageBuffer = readFileSync(imagePath)
   const base64 = bufferToBase64(imageBuffer)
 
-  const out = imageToWebpFromBase64(base64) as Array<number>
+  const out = imageToWebpFromBase64(base64)
 
-  t.true(Array.isArray(out))
-  const webpBuffer = Buffer.from(out)
+  t.true(Buffer.isBuffer(out))
+  const webpBuffer = out
   t.true(webpBuffer.length > 0)
 
   const riff = webpBuffer.subarray(0, 4).toString('ascii')
@@ -269,10 +321,10 @@ test('optimizeImageFromFile optimizes image from file path', (t) => {
     maxHeight: 0,
     quality: 80,
     format: 'jpeg',
-  }) as Array<number>
+  })
 
-  t.true(Array.isArray(optimized))
-  const optimizedBuffer = Buffer.from(optimized)
+  t.true(Buffer.isBuffer(optimized))
+  const optimizedBuffer = optimized
   t.true(optimizedBuffer.length > 0)
 })
 
@@ -298,10 +350,10 @@ test('optimizeImageFromBase64 optimizes image from Base64 string', (t) => {
     maxHeight: 0,
     quality: 80,
     format: 'webp',
-  }) as Array<number>
+  })
 
-  t.true(Array.isArray(optimized))
-  const optimizedBuffer = Buffer.from(optimized)
+  t.true(Buffer.isBuffer(optimized))
+  const optimizedBuffer = optimized
   t.true(optimizedBuffer.length > 0)
 
   // Check WebP header
@@ -327,12 +379,12 @@ test('convertImagesToWebpRecursive converts images in directory recursively', (t
   // Create a temporary test directory structure
   const testDir = path.join(__dirname, 'test-convert-dir')
   const subDir = path.join(testDir, 'subdir')
-  
+
   // Clean up if exists
   if (existsSync(testDir)) {
     rmSync(testDir, { recursive: true, force: true })
   }
-  
+
   mkdirSync(testDir, { recursive: true })
   mkdirSync(subDir, { recursive: true })
 
@@ -340,11 +392,11 @@ test('convertImagesToWebpRecursive converts images in directory recursively', (t
   // Use the same JPEG file for all tests since we're testing conversion, not format validation
   const sourceImage = path.join(__dirname, 'image.jpg')
   const imageBuffer = readFileSync(sourceImage)
-  
+
   const image1 = path.join(testDir, 'test1.jpg')
   const image2 = path.join(testDir, 'test2.jpg') // Changed from .png to .jpg to avoid format mismatch
   const image3 = path.join(subDir, 'test3.jpg')
-  
+
   writeFileSync(image1, imageBuffer)
   writeFileSync(image2, imageBuffer)
   writeFileSync(image3, imageBuffer)
@@ -392,25 +444,25 @@ test('convertImagesToWebpRecursive converts images in directory recursively', (t
 
 test('convertImagesToWebpRecursive skips existing WebP files', (t) => {
   const testDir = path.join(__dirname, 'test-skip-dir')
-  
+
   if (existsSync(testDir)) {
     rmSync(testDir, { recursive: true, force: true })
   }
-  
+
   mkdirSync(testDir, { recursive: true })
 
   const sourceImage = path.join(__dirname, 'image.jpg')
   const imageBuffer = readFileSync(sourceImage)
-  
+
   // Create a JPG file and a separate WebP file (different name) to test skipping
   const jpgFile = path.join(testDir, 'test.jpg')
   const existingWebpFile = path.join(testDir, 'existing.webp') // Different name
-  
+
   writeFileSync(jpgFile, imageBuffer)
-  
+
   // Create an existing WebP file with a different name to test skipping
-  const webpData = imageToWebpFromFile(sourceImage) as Array<number>
-  writeFileSync(existingWebpFile, Buffer.from(webpData))
+  const webpData = imageToWebpFromFile(sourceImage)
+  writeFileSync(existingWebpFile, webpData)
 
   const stats = convertImagesToWebpRecursive(testDir) as {
     converted: number
@@ -440,7 +492,7 @@ test('convertImagesToWebpRecursive throws on non-existent directory', (t) => {
 
 test('convertImagesToWebpRecursive throws on file path (not directory)', (t) => {
   const imagePath = path.join(__dirname, 'image.jpg')
-  
+
   const error = t.throws(
     () => {
       convertImagesToWebpRecursive(imagePath)

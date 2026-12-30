@@ -10,12 +10,16 @@ use image::metadata::Orientation as ImageOrientation;
 use image::ImageDecoder;
 use image::ImageReader;
 use image::{ColorType, DynamicImage, GenericImageView, ImageFormat};
-use napi::bindgen_prelude::Uint8Array;
+use napi::bindgen_prelude::{Buffer, Uint8Array};
 use napi::{Error, Status};
 use napi_derive::napi;
 use walkdir::WalkDir;
+use webp::{Encoder as WebpEncoder, PixelLayout, WebPEncodingError};
 
 use crate::utils::{calculate_target_size, map_image_error};
+
+/// Quality used for lossy encoding (JPEG and WebP) when the caller does not provide one.
+const DEFAULT_QUALITY: u8 = 80;
 
 /// Read EXIF orientation from raw image bytes (JPEG, etc.) when present.
 /// Returns None if no valid orientation tag is found.
@@ -70,71 +74,63 @@ fn load_image_with_orientation_from_path(path: &Path) -> Result<DynamicImage, im
   Ok(img)
 }
 
-/// Convert any supported image format (PNG, JPEG, …) to WebP.
+/// Load an image from a file path, mapping failures to a NAPI error that names the file.
+fn open_image_file(path: &str) -> napi::Result<DynamicImage> {
+  load_image_with_orientation_from_path(Path::new(path)).map_err(|e| {
+    Error::new(
+      Status::InvalidArg,
+      format!("Failed to open image file '{path}': {e}"),
+    )
+  })
+}
+
+/// Load an image from a Base64 string.
+fn load_image_from_base64(base64: &str) -> napi::Result<DynamicImage> {
+  let bytes = general_purpose::STANDARD
+    .decode(base64)
+    .map_err(|e| Error::new(Status::InvalidArg, format!("Failed to decode Base64: {e}")))?;
+  load_image_with_orientation(&bytes).map_err(map_image_error)
+}
+
+/// Resolve an optional user-provided quality to a value in 1-100.
+fn resolve_quality(quality: Option<u8>) -> u8 {
+  quality.unwrap_or(DEFAULT_QUALITY).clamp(1, 100)
+}
+
+/// Convert any supported image format (PNG, JPEG, …) to lossy WebP.
 ///
 /// This mirrors the behavior of the Transformer example on the NAPI-RS homepage:
 /// it decodes the image from memory and re-encodes it as WebP in memory.
 ///
 /// **Input:** Buffer (Uint8Array) - Binary image data in memory
+///
+/// `quality` is the WebP quality (1-100, default 80).
 #[napi]
-pub fn image_to_webp(bytes: Uint8Array) -> napi::Result<Vec<u8>> {
-  let input = bytes.to_vec();
-  let img = load_image_with_orientation(&input).map_err(map_image_error)?;
-
-  let mut out = Vec::new();
-  {
-    let mut cursor = Cursor::new(&mut out);
-    img
-      .write_to(&mut cursor, ImageFormat::WebP)
-      .map_err(map_image_error)?;
-  }
-
-  Ok(out)
+pub fn image_to_webp(bytes: Uint8Array, quality: Option<u8>) -> napi::Result<Buffer> {
+  let img = load_image_with_orientation(&bytes).map_err(map_image_error)?;
+  Ok(encode_to_webp(&img, resolve_quality(quality))?.into())
 }
 
-/// Convert an image file to WebP format.
+/// Convert an image file to lossy WebP format.
 ///
 /// **Input:** File path (String) - Path to the image file on disk
+///
+/// `quality` is the WebP quality (1-100, default 80).
 #[napi]
-pub fn image_to_webp_from_file(path: String) -> napi::Result<Vec<u8>> {
-  let img = load_image_with_orientation_from_path(Path::new(&path)).map_err(|e| {
-    Error::new(
-      Status::InvalidArg,
-      format!("Failed to open image file '{}': {e}", path),
-    )
-  })?;
-
-  let mut out = Vec::new();
-  {
-    let mut cursor = Cursor::new(&mut out);
-    img
-      .write_to(&mut cursor, ImageFormat::WebP)
-      .map_err(map_image_error)?;
-  }
-
-  Ok(out)
+pub fn image_to_webp_from_file(path: String, quality: Option<u8>) -> napi::Result<Buffer> {
+  let img = open_image_file(&path)?;
+  Ok(encode_to_webp(&img, resolve_quality(quality))?.into())
 }
 
-/// Convert a Base64-encoded image to WebP format.
+/// Convert a Base64-encoded image to lossy WebP format.
 ///
 /// **Input:** Base64 string (String) - Base64-encoded image data
+///
+/// `quality` is the WebP quality (1-100, default 80).
 #[napi]
-pub fn image_to_webp_from_base64(base64: String) -> napi::Result<Vec<u8>> {
-  let bytes = general_purpose::STANDARD
-    .decode(&base64)
-    .map_err(|e| Error::new(Status::InvalidArg, format!("Failed to decode Base64: {e}")))?;
-
-  let img = load_image_with_orientation(&bytes).map_err(map_image_error)?;
-
-  let mut out = Vec::new();
-  {
-    let mut cursor = Cursor::new(&mut out);
-    img
-      .write_to(&mut cursor, ImageFormat::WebP)
-      .map_err(map_image_error)?;
-  }
-
-  Ok(out)
+pub fn image_to_webp_from_base64(base64: String, quality: Option<u8>) -> napi::Result<Buffer> {
+  let img = load_image_from_base64(&base64)?;
+  Ok(encode_to_webp(&img, resolve_quality(quality))?.into())
 }
 
 /// Optimize an image: resize and/or compress.
@@ -142,9 +138,10 @@ pub fn image_to_webp_from_base64(base64: String) -> napi::Result<Vec<u8>> {
 /// Options:
 /// - `max_width`: Maximum width in pixels (0 = no limit)
 /// - `max_height`: Maximum height in pixels (0 = no limit)
-/// - `quality`: JPEG quality (1-100, only used if format is JPEG)
-/// - `format`: Output format ("jpeg", "png", "webp", or "auto" to keep original)
+/// - `quality`: Lossy quality (1-100, default 80), used for JPEG and WebP
+/// - `format`: Output format ("jpeg", "png" or "webp"; "auto" and any other value produce PNG)
 #[napi(object)]
+#[derive(Default)]
 pub struct ImageOptimizeOptions {
   pub max_width: Option<u32>,
   pub max_height: Option<u32>,
@@ -159,83 +156,9 @@ pub struct ImageOptimizeOptions {
 pub fn optimize_image(
   bytes: Uint8Array,
   options: Option<ImageOptimizeOptions>,
-) -> napi::Result<Vec<u8>> {
-  let input = bytes.to_vec();
-  let img = load_image_with_orientation(&input).map_err(map_image_error)?;
-
-  let opts = options.unwrap_or(ImageOptimizeOptions {
-    max_width: None,
-    max_height: None,
-    quality: Some(80),
-    format: Some("auto".to_string()),
-  });
-
-  let (orig_w, orig_h) = img.dimensions();
-  let max_w = opts.max_width.unwrap_or(0);
-  let max_h = opts.max_height.unwrap_or(0);
-
-  let resized = if (max_w > 0 && orig_w > max_w) || (max_h > 0 && orig_h > max_h) {
-    // Determine the maximum side constraint
-    let max_side = if max_w > 0 && max_h > 0 {
-      // Both constraints: use the smaller of the two to fit within both
-      max_w.min(max_h)
-    } else if max_w > 0 {
-      // Only width constraint: use width as max_side
-      max_w
-    } else if max_h > 0 {
-      // Only height constraint: use height as max_side
-      max_h
-    } else {
-      // No constraints (shouldn't happen due to condition above)
-      orig_w.max(orig_h)
-    };
-
-    let (final_w, final_h) = calculate_target_size(orig_w, orig_h, max_side);
-    img.resize_exact(final_w, final_h, FilterType::Lanczos3)
-  } else {
-    img
-  };
-
-  let format_str = opts.format.as_deref().unwrap_or("auto");
-  let quality = opts.quality.unwrap_or(80).clamp(1, 100);
-
-  let mut out = Vec::new();
-  {
-    let mut cursor = Cursor::new(&mut out);
-
-    match format_str {
-      "jpeg" | "jpg" => {
-        let (w, h) = resized.dimensions();
-        let rgb = resized.to_rgb8();
-        let mut encoder = JpegEncoder::new_with_quality(&mut cursor, quality);
-        encoder
-          .encode(&rgb, w, h, ColorType::Rgb8.into())
-          .map_err(map_image_error)?;
-      }
-      "png" => {
-        resized
-          .write_to(&mut cursor, ImageFormat::Png)
-          .map_err(map_image_error)?;
-      }
-      "webp" => {
-        resized
-          .write_to(&mut cursor, ImageFormat::WebP)
-          .map_err(map_image_error)?;
-      }
-      "auto" => {
-        resized
-          .write_to(&mut cursor, ImageFormat::Png)
-          .map_err(map_image_error)?;
-      }
-      _ => {
-        resized
-          .write_to(&mut cursor, ImageFormat::Png)
-          .map_err(map_image_error)?;
-      }
-    }
-  }
-
-  Ok(out)
+) -> napi::Result<Buffer> {
+  let img = load_image_with_orientation(&bytes).map_err(map_image_error)?;
+  resize_and_encode(img, options.unwrap_or_default())
 }
 
 /// Optimize an image from a file path.
@@ -245,87 +168,8 @@ pub fn optimize_image(
 pub fn optimize_image_from_file(
   path: String,
   options: Option<ImageOptimizeOptions>,
-) -> napi::Result<Vec<u8>> {
-  let img = load_image_with_orientation_from_path(Path::new(&path)).map_err(|e| {
-    Error::new(
-      Status::InvalidArg,
-      format!("Failed to open image file '{}': {e}", path),
-    )
-  })?;
-
-  let opts = options.unwrap_or(ImageOptimizeOptions {
-    max_width: None,
-    max_height: None,
-    quality: Some(80),
-    format: Some("auto".to_string()),
-  });
-
-  let (orig_w, orig_h) = img.dimensions();
-  let max_w = opts.max_width.unwrap_or(0);
-  let max_h = opts.max_height.unwrap_or(0);
-
-  let resized = if (max_w > 0 && orig_w > max_w) || (max_h > 0 && orig_h > max_h) {
-    // Determine the maximum side constraint
-    let max_side = if max_w > 0 && max_h > 0 {
-      // Both constraints: use the smaller of the two to fit within both
-      max_w.min(max_h)
-    } else if max_w > 0 {
-      // Only width constraint: use width as max_side
-      max_w
-    } else if max_h > 0 {
-      // Only height constraint: use height as max_side
-      max_h
-    } else {
-      // No constraints (shouldn't happen due to condition above)
-      orig_w.max(orig_h)
-    };
-
-    let (final_w, final_h) = calculate_target_size(orig_w, orig_h, max_side);
-    img.resize_exact(final_w, final_h, FilterType::Lanczos3)
-  } else {
-    img
-  };
-
-  let format_str = opts.format.as_deref().unwrap_or("auto");
-  let quality = opts.quality.unwrap_or(80).clamp(1, 100);
-
-  let mut out = Vec::new();
-  {
-    let mut cursor = Cursor::new(&mut out);
-
-    match format_str {
-      "jpeg" | "jpg" => {
-        let (w, h) = resized.dimensions();
-        let rgb = resized.to_rgb8();
-        let mut encoder = JpegEncoder::new_with_quality(&mut cursor, quality);
-        encoder
-          .encode(&rgb, w, h, ColorType::Rgb8.into())
-          .map_err(map_image_error)?;
-      }
-      "png" => {
-        resized
-          .write_to(&mut cursor, ImageFormat::Png)
-          .map_err(map_image_error)?;
-      }
-      "webp" => {
-        resized
-          .write_to(&mut cursor, ImageFormat::WebP)
-          .map_err(map_image_error)?;
-      }
-      "auto" => {
-        resized
-          .write_to(&mut cursor, ImageFormat::Png)
-          .map_err(map_image_error)?;
-      }
-      _ => {
-        resized
-          .write_to(&mut cursor, ImageFormat::Png)
-          .map_err(map_image_error)?;
-      }
-    }
-  }
-
-  Ok(out)
+) -> napi::Result<Buffer> {
+  resize_and_encode(open_image_file(&path)?, options.unwrap_or_default())
 }
 
 /// Optimize an image from a Base64-encoded string.
@@ -335,38 +179,26 @@ pub fn optimize_image_from_file(
 pub fn optimize_image_from_base64(
   base64: String,
   options: Option<ImageOptimizeOptions>,
-) -> napi::Result<Vec<u8>> {
-  let bytes = general_purpose::STANDARD
-    .decode(&base64)
-    .map_err(|e| Error::new(Status::InvalidArg, format!("Failed to decode Base64: {e}")))?;
+) -> napi::Result<Buffer> {
+  resize_and_encode(
+    load_image_from_base64(&base64)?,
+    options.unwrap_or_default(),
+  )
+}
 
-  let img = load_image_with_orientation(&bytes).map_err(map_image_error)?;
-
-  let opts = options.unwrap_or(ImageOptimizeOptions {
-    max_width: None,
-    max_height: None,
-    quality: Some(80),
-    format: Some("auto".to_string()),
-  });
-
+/// Shared implementation of the `optimize_image*` functions.
+fn resize_and_encode(img: DynamicImage, opts: ImageOptimizeOptions) -> napi::Result<Buffer> {
   let (orig_w, orig_h) = img.dimensions();
   let max_w = opts.max_width.unwrap_or(0);
   let max_h = opts.max_height.unwrap_or(0);
 
   let resized = if (max_w > 0 && orig_w > max_w) || (max_h > 0 && orig_h > max_h) {
-    // Determine the maximum side constraint
     let max_side = if max_w > 0 && max_h > 0 {
       // Both constraints: use the smaller of the two to fit within both
       max_w.min(max_h)
-    } else if max_w > 0 {
-      // Only width constraint: use width as max_side
-      max_w
-    } else if max_h > 0 {
-      // Only height constraint: use height as max_side
-      max_h
     } else {
-      // No constraints (shouldn't happen due to condition above)
-      orig_w.max(orig_h)
+      // Only one constraint is set, the other is 0
+      max_w.max(max_h)
     };
 
     let (final_w, final_h) = calculate_target_size(orig_w, orig_h, max_side);
@@ -375,46 +207,21 @@ pub fn optimize_image_from_base64(
     img
   };
 
-  let format_str = opts.format.as_deref().unwrap_or("auto");
-  let quality = opts.quality.unwrap_or(80).clamp(1, 100);
+  let quality = resolve_quality(opts.quality);
 
-  let mut out = Vec::new();
-  {
-    let mut cursor = Cursor::new(&mut out);
-
-    match format_str {
-      "jpeg" | "jpg" => {
-        let (w, h) = resized.dimensions();
-        let rgb = resized.to_rgb8();
-        let mut encoder = JpegEncoder::new_with_quality(&mut cursor, quality);
-        encoder
-          .encode(&rgb, w, h, ColorType::Rgb8.into())
-          .map_err(map_image_error)?;
-      }
-      "png" => {
-        resized
-          .write_to(&mut cursor, ImageFormat::Png)
-          .map_err(map_image_error)?;
-      }
-      "webp" => {
-        resized
-          .write_to(&mut cursor, ImageFormat::WebP)
-          .map_err(map_image_error)?;
-      }
-      "auto" => {
-        resized
-          .write_to(&mut cursor, ImageFormat::Png)
-          .map_err(map_image_error)?;
-      }
-      _ => {
-        resized
-          .write_to(&mut cursor, ImageFormat::Png)
-          .map_err(map_image_error)?;
-      }
+  let out = match opts.format.as_deref() {
+    Some("jpeg" | "jpg") => encode_to_jpeg(resized, quality).map_err(map_image_error)?,
+    Some("webp") => encode_to_webp(&resized, quality)?,
+    _ => {
+      let mut out = Vec::new();
+      resized
+        .write_to(&mut Cursor::new(&mut out), ImageFormat::Png)
+        .map_err(map_image_error)?;
+      out
     }
-  }
+  };
 
-  Ok(out)
+  Ok(out.into())
 }
 
 pub(crate) fn encode_to_jpeg(img: DynamicImage, quality: u8) -> Result<Vec<u8>, image::ImageError> {
@@ -431,18 +238,41 @@ pub(crate) fn encode_to_jpeg(img: DynamicImage, quality: u8) -> Result<Vec<u8>, 
   Ok(jpeg_bytes)
 }
 
-/// Convert an image to WebP format with optimized quality for web.
+/// Encode an image as lossy WebP with libwebp.
 ///
-/// Uses the image crate's WebP encoder which provides good quality for web use.
-fn encode_to_webp_optimized(img: &DynamicImage) -> Result<Vec<u8>, Error> {
-  let mut out = Vec::new();
-  {
-    let mut cursor = Cursor::new(&mut out);
-    img
-      .write_to(&mut cursor, ImageFormat::WebP)
-      .map_err(map_image_error)?;
-  }
-  Ok(out)
+/// The `image` crate only ships a lossless WebP encoder, which produces files larger than the
+/// source for photos. The alpha channel, when present, is kept.
+fn encode_to_webp(img: &DynamicImage, quality: u8) -> napi::Result<Vec<u8>> {
+  let (w, h) = img.dimensions();
+
+  // libwebp only accepts 8-bit RGB(A): borrow when possible, convert otherwise.
+  let encoded = match img {
+    DynamicImage::ImageRgb8(rgb) => encode_webp_pixels(rgb, PixelLayout::Rgb, w, h, quality),
+    DynamicImage::ImageRgba8(rgba) => encode_webp_pixels(rgba, PixelLayout::Rgba, w, h, quality),
+    _ if img.color().has_alpha() => {
+      encode_webp_pixels(&img.to_rgba8(), PixelLayout::Rgba, w, h, quality)
+    }
+    _ => encode_webp_pixels(&img.to_rgb8(), PixelLayout::Rgb, w, h, quality),
+  };
+
+  encoded.map_err(|e| {
+    Error::new(
+      Status::InvalidArg,
+      format!("Failed to process image: WebP encoding of {w}x{h} image failed: {e:?}"),
+    )
+  })
+}
+
+fn encode_webp_pixels(
+  pixels: &[u8],
+  layout: PixelLayout,
+  width: u32,
+  height: u32,
+  quality: u8,
+) -> Result<Vec<u8>, WebPEncodingError> {
+  WebpEncoder::new(pixels, layout, width, height)
+    .encode_simple(false, f32::from(quality))
+    .map(|webp| webp.to_vec())
 }
 
 /// Statistics about the conversion process.
@@ -461,7 +291,7 @@ pub struct ConversionStats {
 /// Convert all images in a directory (and subdirectories) to WebP format.
 ///
 /// This function recursively walks through the directory tree and converts
-/// all supported image formats to WebP. Files that are already WebP are skipped.
+/// all supported image formats to lossy WebP (quality 80). Files that are already WebP are skipped.
 /// Original files are preserved (not deleted).
 ///
 /// **Input:** Directory path (String) - Path to the parent directory
@@ -539,7 +369,7 @@ pub fn convert_images_to_webp_recursive(dir_path: String) -> napi::Result<Conver
 
     // Try to convert the image (this will fail if it's not a valid image)
     match load_image_with_orientation_from_path(file_path) {
-      Ok(img) => match encode_to_webp_optimized(&img) {
+      Ok(img) => match encode_to_webp(&img, DEFAULT_QUALITY) {
         Ok(webp_data) => match fs::write(&webp_path, webp_data) {
           Ok(_) => {
             converted += 1;
